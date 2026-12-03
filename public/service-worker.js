@@ -1,5 +1,5 @@
 // 성경 앱 Service Worker
-const CACHE_NAME = 'bible-app-v24'; // 구절 공유 선택과 형광펜 모드 분리
+const CACHE_NAME = 'bible-app-v25'; // 소제목 강조선 제거 및 읽기 화면 Wake Lock 공유
 
 // 사전 캐시할 정적 리소스
 const PRECACHE_ASSETS = [

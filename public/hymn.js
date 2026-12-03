@@ -22,6 +22,7 @@ document.getElementById('back-btn').addEventListener('click', () => {
 // ===== 초기화 =====
 function init() {
     initSettingsPanel(null);
+    if (typeof initReadingWakeLock === 'function') initReadingWakeLock();
     loadHymn(currentChapter);
 }
 

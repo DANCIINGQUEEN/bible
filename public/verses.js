@@ -129,7 +129,7 @@ document.getElementById('back-btn').addEventListener('click', () => {
 // ===== 초기화 =====
 async function init() {
     initSettingsPanel(versesContent);
-    requestWakeLock(); // [PWA] 페이지 진입 시 초기 Wake Lock 요청
+    if (typeof initReadingWakeLock === 'function') initReadingWakeLock();
 
     try {
         const [books, chapters] = await Promise.all([
@@ -496,36 +496,6 @@ window.addEventListener('pointerup', e => { if (press?.id === e.pointerId) cance
 window.addEventListener('pointercancel', e => { if (press?.id === e.pointerId) cancelPress(true); }, { passive: true });
 window.addEventListener('scroll', () => cancelPress(true), { passive: true });
 window.addEventListener('blur', () => cancelPress(true));
-
-// ===== Wake Lock (PWA Guardian) =====
-let wakeLockSentinel = null;
-
-async function requestWakeLock() {
-    if (!('wakeLock' in navigator) || !settings.wakeLock) return;
-    try {
-        wakeLockSentinel = await navigator.wakeLock.request('screen');
-        wakeLockSentinel.addEventListener('release', () => { wakeLockSentinel = null; });
-    } catch { /* 권한 거부 또는 미지원 무시 */ }
-}
-
-function releaseWakeLock() {
-    if (wakeLockSentinel) {
-        wakeLockSentinel.release();
-        wakeLockSentinel = null;
-    }
-}
-
-// 백그라운드 → 포그라운드 복귀 시 Lock 재요청
-document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible' && settings.wakeLock) {
-        requestWakeLock();
-    }
-});
-
-// 설정 패널 토글 시 on/off 처리
-window.addEventListener('settingsWakeLockChange', (e) => {
-    e.detail ? requestWakeLock() : releaseWakeLock();
-});
 
 // ===== 실행 =====
 init();

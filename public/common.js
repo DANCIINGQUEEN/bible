@@ -70,7 +70,10 @@ function applySettings(textEl) {
         });
     }
     // [PWA] Wake Lock 토글 상태 반영
-    if (wakeLockToggle) wakeLockToggle.classList.toggle('active', settings.wakeLock);
+    if (wakeLockToggle) {
+        wakeLockToggle.classList.toggle('active', settings.wakeLock);
+        wakeLockToggle.setAttribute('aria-pressed', String(settings.wakeLock));
+    }
     // [UI/UX] 본문 폭 슬라이더 값·레이블·CSS 변수 실시간 반영
     if (contentWidthSlider) contentWidthSlider.value = settings.contentWidth;
     if (contentWidthValue) contentWidthValue.textContent = settings.contentWidth + '%';
@@ -216,7 +219,7 @@ function initSettingsPanel(textEl) {
         saveSettings();
     });
 
-    // [PWA] 화면 꺼짐 방지 토글 — 변경 시 verses.js로 CustomEvent 전달
+    // [PWA] 화면 꺼짐 방지 토글 — 현재 읽기 화면에 변경 전달
     const wakeLockToggle = document.getElementById('wake-lock-toggle');
     const contentWidthSlider = document.getElementById('content-width-slider');
     wakeLockToggle.addEventListener('click', () => {
@@ -234,4 +237,68 @@ function initSettingsPanel(textEl) {
     });
 
     applySettings(textEl);
+}
+
+// ===== 성경 본문·찬송가 악보 공통 화면 꺼짐 방지 =====
+function initReadingWakeLock() {
+    let pageActive = true;
+    let pending = false;
+    let sentinel = null;
+    const shouldHold = () => pageActive && settings.wakeLock && document.visibilityState === 'visible';
+
+    function release() {
+        const previous = sentinel;
+        sentinel = null;
+        if (previous && !previous.released) previous.release().catch(() => {});
+    }
+
+    async function sync() {
+        if (!shouldHold()) {
+            release();
+            return;
+        }
+        if (!navigator.wakeLock || pending || (sentinel && !sentinel.released)) return;
+        pending = true;
+        try {
+            const acquired = await navigator.wakeLock.request('screen');
+            // 요청 도중 설정을 끄거나 화면을 떠난 경우에도 획득된 잠금을 남기지 않는다.
+            if (!shouldHold()) {
+                await acquired.release();
+                return;
+            }
+            sentinel = acquired;
+            acquired.addEventListener('release', () => {
+                if (sentinel === acquired) sentinel = null;
+            }, { once: true });
+        } catch {
+            // 브라우저/OS가 허용하지 않아도 본문과 악보는 계속 사용할 수 있다.
+        } finally {
+            pending = false;
+        }
+    }
+
+    function restorePreference() {
+        settings.wakeLock = localStorage.getItem('bible-wakeLock') === 'true';
+        const toggle = document.getElementById('wake-lock-toggle');
+        if (toggle) {
+            toggle.classList.toggle('active', settings.wakeLock);
+            toggle.setAttribute('aria-pressed', String(settings.wakeLock));
+        }
+        sync();
+    }
+
+    window.addEventListener('settingsWakeLockChange', sync);
+    document.addEventListener('visibilitychange', sync);
+    window.addEventListener('pagehide', () => {
+        pageActive = false;
+        release();
+    });
+    window.addEventListener('pageshow', () => {
+        pageActive = true;
+        restorePreference();
+    });
+    window.addEventListener('storage', event => {
+        if (event.key === 'bible-wakeLock' || event.key === null) restorePreference();
+    });
+    sync();
 }
