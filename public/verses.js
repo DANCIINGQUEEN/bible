@@ -33,11 +33,9 @@ const HL_COLORS = ['yellow', 'green', 'pink', 'blue', 'purple'];
 let activeColor = 'blue'; // 마지막으로 사용한 색상
 let hlPopupVerse = null;  // 팝업 대상 구절 번호
 
-// 롱프레스 상태
-let longPressTimer = null;
-let longPressStartX = 0;
-let longPressStartY = 0;
-let longPressJustFired = false;
+let press = null;
+let suppressedClickItem = null;
+let loadSequence = 0;
 
 // --- localStorage CRUD ---
 
@@ -79,49 +77,49 @@ function getItemHlColor(item) {
     return HL_COLORS.find(c => item.classList.contains(`hl-${c}`)) || null;
 }
 
-// --- 색상 팝업 ---
-
-function showColorPicker(verseNum) {
-    hlPopupVerse = verseNum;
-    const item = versesContent.querySelector(`[data-verse="${verseNum}"]`);
-    const currentColor = item ? getItemHlColor(item) : null;
-    hlPopupEl.querySelectorAll('.hl-color-btn').forEach(btn => {
-        btn.classList.toggle('hl-btn-active', btn.dataset.color === (currentColor || activeColor));
+// 구절을 길게 눌러 색칠 모드에 들어가고, 닫을 때까지 유지한다.
+function syncColorButtons() {
+    hlPopupEl.querySelectorAll('[data-color]').forEach(btn => {
+        const active = btn.dataset.color === activeColor;
+        btn.classList.toggle('hl-btn-active', active);
+        btn.setAttribute('aria-pressed', String(active));
     });
+}
+function showColorPicker(verseNum, keyboard = false) {
+    selectedVerses.clear();
+    hlPopupVerse = verseNum;
+    syncColorButtons();
+    hlPopupEl.inert = false;
     hlPopupEl.classList.add('active');
+    updateSelection();
+    if (keyboard) hlPopupEl.querySelector('.hl-btn-active')?.focus({ preventScroll: true });
 }
-
-function hideColorPicker() {
+function hideColorPicker(restoreFocus = false) {
+    const target = restoreFocus && versesContent.querySelector('[data-verse="' + hlPopupVerse + '"]');
     hlPopupEl.classList.remove('active');
+    hlPopupEl.inert = true;
     hlPopupVerse = null;
+    updateSelection();
+    if (target) target.focus({ preventScroll: true });
 }
-
-// 팝업 색상 버튼 이벤트
-hlPopupEl.querySelectorAll('.hl-color-btn').forEach(btn => {
-    btn.addEventListener('click', e => {
-        e.stopPropagation();
+function paintVerse(n, color) {
+    const item = versesContent.querySelector('[data-verse="' + n + '"]');
+    if (!item) return;
+    const oldColor = getItemHlColor(item);
+    if (oldColor) item.classList.remove('hl-' + oldColor);
+    if (color === 'erase') removeHighlight(n);
+    else { item.classList.add('hl-' + color); saveHighlight(n, color); }
+    updateSelection();
+}
+hlPopupEl.querySelectorAll('[data-color]').forEach(btn => {
+    btn.addEventListener('click', () => {
         if (hlPopupVerse === null) return;
-
-        const color = btn.dataset.color;
-        const item = versesContent.querySelector(`[data-verse="${hlPopupVerse}"]`);
-        if (!item) { hideColorPicker(); return; }
-
-        // 기존 하이라이트 클래스 제거
-        HL_COLORS.forEach(c => item.classList.remove(`hl-${c}`));
-
-        if (color === 'erase') {
-            removeHighlight(hlPopupVerse);
-            selectedVerses.delete(hlPopupVerse);
-        } else {
-            item.classList.add(`hl-${color}`);
-            saveHighlight(hlPopupVerse, color);
-            activeColor = color;
-            selectedVerses.add(hlPopupVerse);
-        }
-        updateSelection();
-        hideColorPicker();
+        activeColor = btn.dataset.color;
+        syncColorButtons();
+        paintVerse(hlPopupVerse, activeColor);
     });
 });
+document.getElementById('hl-close').addEventListener('click', () => hideColorPicker(true));
 
 // ===== 뒤로가기 =====
 document.getElementById('back-btn').addEventListener('click', () => {
@@ -155,7 +153,12 @@ async function init() {
 
 // ===== 구절 로드 =====
 async function loadVerses(chapter, direction) {
+    const sequence = ++loadSequence;
+    cancelPress();
+    suppressedClickItem = null;
     currentChapter = chapter;
+    verses = [];
+    versesContent.classList.remove("slide-out-left", "slide-out-right", "slide-in-left", "slide-in-right");
 
     // [Logic] 장 이동 즉시: 선택 상태·DOM 초기화 (이전 장 하이라이트 잔상 방지)
     selectedVerses.clear();
@@ -178,6 +181,7 @@ async function loadVerses(chapter, direction) {
         const slideIn = direction === 'next' ? 'slide-in-right' : 'slide-in-left';
         versesContent.classList.add(slideOut);
         await new Promise(r => setTimeout(r, 200));
+        if (sequence !== loadSequence) return;
         versesContent.classList.remove(slideOut);
         versesContent.classList.add(slideIn);
         setTimeout(() => versesContent.classList.remove(slideIn), 300);
@@ -191,10 +195,13 @@ async function loadVerses(chapter, direction) {
     } else {
         versesContent.innerHTML = '<div class="loader">불러오는 중...</div>';
         try {
-            verses = await fetchJSON(`/api/books/${bookIndex}/chapters/${chapter}`);
-            versesCache[cacheKey] = verses;
+            const loaded = await fetchJSON(`/api/books/${bookIndex}/chapters/${chapter}`);
+            versesCache[cacheKey] = loaded;
+            if (sequence !== loadSequence) return;
+            verses = loaded;
             renderVerses();
         } catch (err) {
+            if (sequence !== loadSequence) return;
             versesContent.innerHTML = `<div class="loader">오류: ${err.message}</div>`;
         }
     }
@@ -229,7 +236,7 @@ function renderVerses() {
         const hlColor = hlMap.get(v.verse);
         const hlClass = hlColor ? ` hl-${hlColor}` : '';
         html += `
-            <div class="verse-item${hlClass}" data-verse="${v.verse}">
+            <div class="verse-item${hlClass}" data-verse="${v.verse}" role="button" tabindex="0" aria-pressed="false" aria-keyshortcuts="Shift+F10">
                 <span class="verse-num">${v.verse}</span>
                 <span class="verse-text">${v.content}</span>
             </div>
@@ -240,24 +247,35 @@ function renderVerses() {
     versesContent.querySelectorAll('.verse-item').forEach(item => {
         const verseNum = parseInt(item.dataset.verse);
 
-        // 탭: 현재 색상으로 형광펜 토글 + 공유 선택
         item.addEventListener('click', e => {
-            e.stopPropagation();
-            if (longPressJustFired) { longPressJustFired = false; hideColorPicker(); return; }
-            hideColorPicker();
-            toggleVerse(verseNum);
+            if (suppressedClickItem === item && e.detail !== 0) { suppressedClickItem = null; return; }
+            activateVerse(verseNum);
         });
-
-        // 롱프레스: 색상 선택 팝업
         item.addEventListener('pointerdown', e => {
-            longPressStartX = e.clientX;
-            longPressStartY = e.clientY;
-            longPressTimer = setTimeout(() => {
-                longPressTimer = null;
-                longPressJustFired = true;
-                if (navigator.vibrate) navigator.vibrate(30);
+            if (!e.isPrimary || e.button !== 0) { cancelPress(true); return; }
+            cancelPress();
+            suppressedClickItem = null;
+            const pending = { id: e.pointerId, x: e.clientX, y: e.clientY, item };
+            pending.timer = setTimeout(() => {
+                if (press !== pending || !item.isConnected) return;
+                press = null;
+                suppressedClickItem = item;
                 showColorPicker(verseNum);
-            }, 600);
+            }, 500);
+            press = pending;
+        });
+        item.addEventListener('contextmenu', e => {
+            e.preventDefault();
+            if (e.button === 2 && e.pointerType !== 'touch') { cancelPress(true); showColorPicker(verseNum); }
+        });
+        item.addEventListener('keydown', e => {
+            if ((e.shiftKey && e.key === 'F10') || e.key === 'ContextMenu') {
+                e.preventDefault();
+                showColorPicker(verseNum, true);
+            } else if (e.key === ' ' || e.key === 'Enter') {
+                e.preventDefault();
+                if (!e.repeat) activateVerse(verseNum);
+            }
         });
     });
 }
@@ -361,43 +379,44 @@ document.getElementById('main').addEventListener('touchend', (e) => {
     }
 }, { passive: true });
 
-// ===== 구절 선택/하이라이트 토글 =====
-function toggleVerse(verseNum) {
-    const item = versesContent.querySelector(`[data-verse="${verseNum}"]`);
-    const currentColor = item ? getItemHlColor(item) : null;
-
-    if (currentColor) {
-        // 이미 하이라이트 → 제거
-        item.classList.remove(`hl-${currentColor}`);
-        selectedVerses.delete(verseNum);
-        removeHighlight(verseNum);
-    } else {
-        // 하이라이트 추가 (현재 활성 색상)
-        if (item) item.classList.add(`hl-${activeColor}`);
-        selectedVerses.add(verseNum);
-        saveHighlight(verseNum, activeColor);
+// 공유 선택은 저장된 형광펜을 건드리지 않는다.
+function activateVerse(n) {
+    if (hlPopupVerse !== null) {
+        hlPopupVerse = n;
+        paintVerse(n, activeColor);
+        return;
     }
+    if (selectedVerses.has(n)) selectedVerses.delete(n);
+    else selectedVerses.add(n);
     updateSelection();
 }
-
 function clearSelection() {
     selectedVerses.clear();
     updateSelection();
 }
-
-// FAB 표시 여부만 제어 (선택 시각 표시는 hl-xxx 클래스로 대체)
 function updateSelection() {
-    selectedVerses.size > 0 ? showFab() : hideFab();
+    versesContent.querySelectorAll('.verse-item').forEach(item => {
+        const n = Number(item.dataset.verse);
+        const shareSelected = hlPopupVerse === null && selectedVerses.has(n);
+        const markerTarget = hlPopupVerse === n;
+        const selected = shareSelected || markerTarget;
+        item.classList.toggle('share-selected', shareSelected);
+        item.classList.toggle('selected', markerTarget && !getItemHlColor(item));
+        item.setAttribute('aria-pressed', String(selected));
+    });
+    if (hlPopupVerse !== null) {
+        shareFab.classList.remove('show', 'hide');
+        shareFab.classList.add('hidden');
+    } else if (selectedVerses.size) showFab();
+    else hideFab();
 }
-
-// 팝업·선택 외부 클릭 처리
-document.addEventListener('click', (e) => {
-    if (!e.target.closest('#hl-popup')) {
-        hideColorPicker();
-    }
-    if (!e.target.closest('.verse-item') && !e.target.closest('.fab') && !e.target.closest('#hl-popup')) {
-        clearSelection();
-    }
+document.addEventListener('click', e => {
+    if (hlPopupVerse === null && !e.target.closest('.verse-item, .fab')) clearSelection();
+});
+document.addEventListener('keydown', e => {
+    if (e.key !== 'Escape') return;
+    if (hlPopupVerse !== null) hideColorPicker(true);
+    else clearSelection();
 });
 
 // ===== FAB =====
@@ -463,23 +482,20 @@ function copyToClipboard(text) {
     });
 }
 
-// ===== 롱프레스 취소 (스크롤·손가락 이동 감지) =====
-document.addEventListener('pointermove', e => {
-    if (!longPressTimer) return;
-    if (Math.abs(e.clientX - longPressStartX) > 10 ||
-        Math.abs(e.clientY - longPressStartY) > 10) {
-        clearTimeout(longPressTimer);
-        longPressTimer = null;
-    }
+// 이동이나 스크롤을 길게 누르기로 처리하지 않는다.
+function cancelPress(suppress = false) {
+    if (!press) return;
+    if (suppress) suppressedClickItem = press.item;
+    clearTimeout(press.timer);
+    press = null;
+}
+window.addEventListener('pointermove', e => {
+    if (press?.id === e.pointerId && Math.hypot(e.clientX - press.x, e.clientY - press.y) > 12) cancelPress(true);
 }, { passive: true });
-
-document.addEventListener('pointerup', () => {
-    if (longPressTimer) { clearTimeout(longPressTimer); longPressTimer = null; }
-}, { passive: true });
-
-document.addEventListener('pointercancel', () => {
-    if (longPressTimer) { clearTimeout(longPressTimer); longPressTimer = null; }
-}, { passive: true });
+window.addEventListener('pointerup', e => { if (press?.id === e.pointerId) cancelPress(); }, { passive: true });
+window.addEventListener('pointercancel', e => { if (press?.id === e.pointerId) cancelPress(true); }, { passive: true });
+window.addEventListener('scroll', () => cancelPress(true), { passive: true });
+window.addEventListener('blur', () => cancelPress(true));
 
 // ===== Wake Lock (PWA Guardian) =====
 let wakeLockSentinel = null;

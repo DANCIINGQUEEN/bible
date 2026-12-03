@@ -1,5 +1,5 @@
 // 성경 앱 Service Worker
-const CACHE_NAME = 'bible-app-v23'; // Wake Lock, 본문 폭 슬라이더, 하이라이트 잔상 버그 수정
+const CACHE_NAME = 'bible-app-v24'; // 구절 공유 선택과 형광펜 모드 분리
 
 // 사전 캐시할 정적 리소스
 const PRECACHE_ASSETS = [
